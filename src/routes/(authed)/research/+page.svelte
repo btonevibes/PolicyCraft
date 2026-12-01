@@ -132,27 +132,32 @@
 	$: states = [...new Set(rows.map((r) => r.state))]
 		.filter((state) => Object.values(statesByName).includes(state))
 		.sort((a, b) => (stateNames[a] || a).localeCompare(stateNames[b] || b));
-	$: visible = rows.filter((r) => r.state === firstState || r.state === secondState);
-	$: years = [...new Set(visible.map((r) => r.year))].sort((a, b) => b - a);
+	$: selectedStates = [...new Set([firstState, secondState].filter(Boolean))];
+	$: activeRows = rows.filter(
+		(r) =>
+			selectedStates.includes(r.state) &&
+			(mode === 'both' ? ['policy', 'opinion'].includes(r.kind) : r.kind === mode)
+	);
+	$: years = [...new Set(activeRows.map((r) => r.year))].sort((a, b) => b - a);
 	$: if (years.length && !years.includes(Number(year))) year = String(years[0]);
-	$: shown = visible
-		.filter(
-			(r) =>
-				(mode === 'both' ? ['policy', 'opinion'].includes(r.kind) : r.kind === mode) &&
-				(view !== 'year' || String(r.year) === year)
-		)
-		.sort((a, b) => b.year - a.year || a.state.localeCompare(b.state));
-	$: kinds = [...new Set(shown.map((r) => r.kind))];
 	$: hasOpinion = rows.some((r) => r.kind === 'opinion');
 	$: hasPolicy = rows.some((r) => r.kind === 'policy');
-	$: anyMulti = (() => {
-		const counts = new Map<string, number>();
-		for (const r of shown) {
-			const k = `${r.kind}:${r.state}:${r.year}`;
-			counts.set(k, (counts.get(k) || 0) + 1);
-		}
-		return [...counts.values()].some((n) => n > 1);
-	})();
+	$: hasProximity = rows.some((r) => r.kind === 'proximity');
+	$: panels = (mode === 'both' ? ['policy', 'opinion'] : [mode]).map((kind) => {
+		const records = activeRows.filter((r) => r.kind === kind);
+		return {
+			kind,
+			records,
+			states: selectedStates.map((state) => ({
+				state,
+				records: records.filter((r) => r.state === state && r.year === Number(year))
+			}))
+		};
+	});
+	$: history =
+		view === 'timeline'
+			? [...activeRows].sort((a, b) => b.year - a.year || a.state.localeCompare(b.state))
+			: [];
 	function numeric(value: string) {
 		if (!value || value === 'NA' || value === 'N/A') return null;
 		const n = Number(value);
@@ -170,10 +175,11 @@
 			timeZone: 'America/Los_Angeles'
 		}).format(parsed);
 	}
+	const valueFormat = new Intl.NumberFormat('en-US', { maximumFractionDigits: 3 });
 	function displayValue(row: Row) {
 		if (row.value === null) return row.raw || '—';
 		if (row.value !== 0 && Math.abs(row.value) < 0.001) return row.value.toPrecision(3);
-		return new Intl.NumberFormat('en-US', { maximumFractionDigits: 3 }).format(row.value);
+		return valueFormat.format(row.value);
 	}
 	function kindOf(dataset: string) {
 		return dataset === 'opinion'
@@ -188,7 +194,7 @@
 		return (
 			(
 				{
-					policy: 'State policy / measure',
+					policy: 'State policy',
 					opinion: 'Public opinion',
 					proximity: 'Policy proximity',
 					ideology: 'Ideology'
@@ -276,9 +282,14 @@
 			if (current !== request) return;
 			rows = loaded.flatMap((item) => item.rows);
 			selected = loaded.find((item) => item.target.id === metric.id)?.meta || metric;
-			const available = [...new Set(rows.map((r) => r.state))].sort();
+			const available = [...new Set(rows.map((r) => r.state))]
+				.filter((state) => state in stateNames)
+				.sort();
 			firstState = available.includes('CA') ? 'CA' : available[0] || '';
-			secondState = available.includes('TX') ? 'TX' : available.find((s) => s !== firstState) || '';
+			secondState =
+				available.includes('TX') && firstState !== 'TX'
+					? 'TX'
+					: available.find((s) => s !== firstState) || '';
 			const latest = Math.max(
 				...rows.filter((r) => r.state === firstState || r.state === secondState).map((r) => r.year)
 			);
@@ -379,7 +390,7 @@
 					>
 				</p>
 			</details>
-			<div class="filters">
+			<div class="filters compare-filters">
 				<label
 					>First state<select bind:value={firstState}
 						>{#each states as state}<option value={state}>{stateNames[state] || state}</option
@@ -392,82 +403,157 @@
 							>{/each}</select
 					></label
 				><label
-					>Year<select bind:value={year}
+					>Year<select bind:value={year} disabled={!years.length}
 						>{#each years as y}<option value={String(y)}>{y}</option>{/each}</select
 					></label
 				>
 			</div>
-			{#if hasPolicy && hasOpinion}<div class="controls" aria-label="Data shown">
-					<button
-						class:active={mode === 'both'}
-						aria-pressed={mode === 'both'}
-						on:click={() => (mode = 'both')}>Both</button
-					><button
-						class:active={mode === 'policy'}
-						aria-pressed={mode === 'policy'}
-						on:click={() => (mode = 'policy')}>Policy</button
-					><button
-						class:active={mode === 'opinion'}
-						aria-pressed={mode === 'opinion'}
-						on:click={() => (mode = 'opinion')}>Public opinion</button
-					>{#if rows.some((r) => r.kind === 'proximity')}<button
-							class:active={mode === 'proximity'}
-							aria-pressed={mode === 'proximity'}
-							on:click={() => (mode = 'proximity')}>Proximity</button
-						>{/if}
-				</div>{/if}
-			<div class="controls" aria-label="Chart view">
-				<button
-					class:active={view === 'timeline'}
-					aria-pressed={view === 'timeline'}
-					on:click={() => (view = 'timeline')}>Over time</button
-				><button
-					class:active={view === 'year'}
-					aria-pressed={view === 'year'}
-					on:click={() => (view = 'year')}>Compare {year}</button
-				>
-			</div>
-			{#if anyMulti}<p class="warning">
-					Some state-years have multiple source records. All appear in the table; those values are
-					not plotted.
-				</p>{/if}
-			{#each kinds as kind}<section class="chart-panel">
-					<ResearchChart
-						title={kindLabel(kind)}
-						rows={shown.filter((r) => r.kind === kind && r.value !== null)}
-						{stateNames}
-						{view}
-						{year}
-					/>
-				</section>{/each}
-			<p class="subtle">
-				Public opinion is modeled from surveys. Policy numbers use the source’s coding. Different
-				measures use different scales.
-			</p>
-			<h2>Source values</h2>
-			<p class="subtle">
-				Showing {Math.min(shown.length, 250)} of {shown.length} records. Narrow the selection to see
-				more.
-			</p>
-			<div class="table-scroll">
-				<table>
-					<thead
-						><tr><th>Year</th><th>State</th><th>Data</th><th>Value</th><th>Details</th></tr></thead
-					><tbody
-						>{#each shown.slice(0, 250) as row}<tr
-								><td>{row.year}</td><td>{stateNames[row.state] || row.state}</td><td
-									>{kindLabel(row.kind)}</td
-								><td>{displayValue(row)}</td><td
-									><details>
-										<summary>Source</summary>
-										<p>Exact value: {row.raw || '—'}</p>
-										<p>{row.details || '—'}</p>
-									</details></td
-								></tr
-							>{/each}</tbody
+			<div class="comparison-toolbar">
+				{#if [hasPolicy, hasOpinion, hasProximity].filter(Boolean).length > 1}<div
+						class="controls"
+						role="group"
+						aria-label="Data shown"
 					>
-				</table>
+						{#if hasPolicy && hasOpinion}<button
+								class:active={mode === 'both'}
+								aria-pressed={mode === 'both'}
+								on:click={() => (mode = 'both')}>Both</button
+							>{/if}
+						{#if hasPolicy}<button
+								class:active={mode === 'policy'}
+								aria-pressed={mode === 'policy'}
+								on:click={() => (mode = 'policy')}>State policy</button
+							>{/if}
+						{#if hasOpinion}<button
+								class:active={mode === 'opinion'}
+								aria-pressed={mode === 'opinion'}
+								on:click={() => (mode = 'opinion')}>Public opinion</button
+							>{/if}
+						{#if hasProximity}<button
+								class:active={mode === 'proximity'}
+								aria-pressed={mode === 'proximity'}
+								on:click={() => (mode = 'proximity')}>Proximity</button
+							>{/if}
+					</div>{/if}
+				<div class="controls" role="group" aria-label="Chart view">
+					<button
+						class:active={view === 'timeline'}
+						aria-pressed={view === 'timeline'}
+						on:click={() => (view = 'timeline')}>Over time</button
+					><button
+						class:active={view === 'year'}
+						aria-pressed={view === 'year'}
+						disabled={!years.length}
+						on:click={() => (view = 'year')}>One year</button
+					>
+				</div>
 			</div>
+			{#each panels as panel (panel.kind)}
+				<section class="chart-panel" aria-labelledby={'research-' + panel.kind}>
+					<h2 id={'research-' + panel.kind}>{kindLabel(panel.kind)}</h2>
+					{#if panel.kind === 'opinion'}
+						<p class="panel-note">Model estimates based on surveys.</p>
+					{:else if panel.kind === 'proximity'}
+						<p class="panel-note">
+							Researchers’ score for how closely policy and public opinion align.
+						</p>
+					{/if}
+					<div class="comparison">
+						<div class="chart-area">
+							<ResearchChart
+								title={kindLabel(panel.kind)}
+								rows={panel.records}
+								states={selectedStates}
+								{stateNames}
+								{view}
+								{year}
+								unitInterval={panel.kind === 'opinion' || panel.kind === 'proximity'}
+							/>
+						</div>
+						<div class="source-values">
+							<h3>Source values{year ? ' · ' + year : ''}</h3>
+							{#if panel.states.length}
+								<table aria-label={kindLabel(panel.kind) + ' source values for ' + year}>
+									<thead><tr><th scope="col">State</th><th scope="col">Value</th></tr></thead>
+									{#each panel.states as group (group.state)}
+										<tbody>
+											{#each group.records as row, i}
+												<tr>
+													{#if i === 0}<th scope="rowgroup" rowspan={group.records.length}
+															>{stateNames[group.state]}</th
+														>{/if}
+													<td class="numeric">
+														<details class="source-record">
+															<summary
+																aria-label={i +
+																	1 +
+																	'. ' +
+																	stateNames[group.state] +
+																	', ' +
+																	displayValue(row) +
+																	'. Source details'}>{displayValue(row)}</summary
+															>
+															<p>Source value: {row.raw || '—'}</p>
+															{#if row.details}<p>{row.details}</p>{/if}
+														</details>
+													</td>
+												</tr>
+											{:else}
+												<tr
+													><th scope="row">{stateNames[group.state]}</th><td class="missing"
+														>No record</td
+													></tr
+												>
+											{/each}
+										</tbody>
+									{/each}
+								</table>
+							{:else}
+								<p>No states available for this measure.</p>
+							{/if}
+						</div>
+					</div>
+				</section>
+			{/each}
+			<p class="subtle" id="source-values-note">
+				Select a year to see its source records. Open any value for the original number and
+				available details.
+			</p>
+			{#if history.length}
+				<details class="history">
+					<summary>Source records across years ({history.length})</summary>
+					{#if history.length > 250}<p>
+							Showing the latest 250 records. Choose a year above for its full set.
+						</p>{/if}
+					<div class="table-scroll">
+						<table>
+							<thead
+								><tr
+									><th scope="col">Year</th><th scope="col">State</th><th scope="col">Data</th><th
+										scope="col">Value</th
+									><th scope="col">Details</th></tr
+								></thead
+							>
+							<tbody>
+								{#each history.slice(0, 250) as row}
+									<tr>
+										<td>{row.year}</td><td>{stateNames[row.state] || row.state}</td><td
+											>{kindLabel(row.kind)}</td
+										><td>{displayValue(row)}</td>
+										<td
+											><details class="source-record">
+												<summary>Source</summary>
+												<p>Source value: {row.raw || '—'}</p>
+												{#if row.details}<p>{row.details}</p>{/if}
+											</details></td
+										>
+									</tr>
+								{/each}
+							</tbody>
+						</table>
+					</div>
+				</details>
+			{/if}
 		{/if}
 	{/if}
 </main>
@@ -476,7 +562,7 @@
 	.research {
 		max-width: 1180px;
 		margin: auto;
-		padding: 24px;
+		padding: 16px;
 		color: #172b36;
 		font-size: 16px;
 		line-height: 1.35;
@@ -518,8 +604,8 @@
 	.filters select {
 		width: 100%;
 		border: 1px solid #8c9fa7;
-		border-radius: 4px;
-		padding: 9px;
+		border-radius: 2px;
+		padding: 7px 9px;
 		background: white;
 		font: inherit;
 		font-weight: 400;
@@ -532,9 +618,9 @@
 	.result {
 		border: 1px solid #d2dfe2;
 		text-align: left;
-		border-radius: 5px;
+		border-radius: 2px;
 		background: white;
-		padding: 12px;
+		padding: 8px 10px;
 		display: grid;
 		gap: 4px;
 	}
@@ -548,9 +634,9 @@
 	.button,
 	.controls button {
 		border: 1px solid #8fa4ab;
-		border-radius: 4px;
+		border-radius: 2px;
 		background: white;
-		padding: 8px 13px;
+		padding: 7px 10px;
 		font: inherit;
 	}
 	.button {
@@ -574,36 +660,114 @@
 		margin: 0 0 12px;
 		font: inherit;
 	}
-	.chart-panel {
-		border-top: 1px solid #d5e0e3;
-		margin-top: 10px;
+	.compare-filters {
+		gap: 8px;
+		margin: 12px 0 8px;
 	}
-	.warning {
-		border-left: 4px solid #a56a17;
+	.compare-filters label:last-child {
+		flex: 0 1 125px;
+	}
+	.compare-filters select,
+	.comparison-toolbar button {
+		min-height: 40px;
+	}
+	.comparison-toolbar {
+		display: flex;
+		justify-content: space-between;
+		flex-wrap: wrap;
+		gap: 8px 16px;
+		margin-bottom: 10px;
+	}
+	.comparison-toolbar .controls {
+		margin: 0;
+	}
+	.chart-panel {
+		container-type: inline-size;
+		border-top: 1px solid #cbd9dd;
+		padding: 12px 0;
+	}
+	.chart-panel h2 {
+		margin: 0 0 3px;
+		font-weight: 700;
+	}
+	.chart-panel .panel-note {
+		margin: 0 0 5px;
+		color: #425d68;
+	}
+	.comparison {
+		display: grid;
+		gap: 10px;
+	}
+	.chart-area {
+		min-width: 0;
+	}
+	.source-values {
+		min-width: 0;
+		border-top: 1px solid #d5e0e3;
+		background: #f3f7f8;
 		padding: 8px 10px;
-		background: #fff6e7;
+		align-self: start;
+	}
+	.source-values h3 {
+		margin: 0 0 4px;
+		font-size: 18px;
+		font-weight: 650;
+	}
+	.source-values th[scope='rowgroup'],
+	.source-values th[scope='row'] {
+		font-weight: 500;
+	}
+	.source-values :is(th, td) {
+		padding: 5px 4px;
+	}
+	.source-values th[scope='col']:last-child,
+	.source-values .numeric,
+	.source-values .missing {
+		text-align: right;
+	}
+	.source-record {
+		font-variant-numeric: tabular-nums;
+		margin: 0;
+	}
+	.source-record summary {
+		color: #075e72;
+	}
+	.source-record p {
+		text-align: left;
+		overflow-wrap: anywhere;
+		font-weight: 400;
+	}
+	@container (min-width: 675px) {
+		.comparison {
+			grid-template-columns: minmax(0, 1fr) minmax(240px, 31%);
+			gap: 18px;
+		}
+		.source-values {
+			border-top: 0;
+			border-left: 1px solid #d5e0e3;
+		}
 	}
 	.table-scroll {
 		overflow: auto;
 		border: 1px solid #d5e0e3;
+		max-height: 420px;
 	}
 	table {
 		width: 100%;
 		border-collapse: collapse;
-		min-width: 690px;
+	}
+	.table-scroll table {
+		min-width: 570px;
 	}
 	th,
 	td {
-		padding: 9px;
+		padding: 6px 8px;
 		text-align: left;
 		vertical-align: top;
-		border-bottom: 1px solid #e1e9eb;
-	}
-	th {
-		background: #f5f8f8;
+		border-bottom: 1px solid #dce6e9;
 	}
 	details {
-		margin: 10px 0;
+		margin: 8px 0;
 	}
 	summary {
 		cursor: pointer;
@@ -618,7 +782,7 @@
 	}
 	@media (max-width: 600px) {
 		.research {
-			padding: 16px;
+			padding: 10px;
 		}
 		.research h1 {
 			font-size: 24px;
@@ -628,6 +792,7 @@
 		}
 		.filters label {
 			flex-basis: 45%;
+			min-width: 0;
 		}
 	}
 </style>

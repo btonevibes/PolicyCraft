@@ -1,203 +1,251 @@
 <script lang="ts">
-	import { extent, max, min } from 'd3-array';
+	import { extent, ticks } from 'd3-array';
 	import { scaleLinear } from 'd3-scale';
 	import { line } from 'd3-shape';
-	type Point = { year: number; state: string; value: number | null };
+	import { buildResearchSeries } from '$lib/research-series.js';
+
+	type Point = { year: number; state: string; value: number | null; raw: string };
 	type NumericPoint = Point & { value: number };
+
 	export let rows: Point[] = [];
-	export let title = '';
-	export let view = 'timeline';
-	export let year = '';
-	export let stateNames: Record<string, string> = {};
+	export let title: string;
+	export let view: string;
+	export let year: string;
+	export let states: string[];
+	export let stateNames: Record<string, string>;
+	export let unitInterval = false;
+
+	const colors = ['#086275', '#8d431c'];
+	const patterns = ['', '7 4'];
+	const height = 214;
 	let width = 0;
-	const colors = ['#125e78', '#914d12'];
-	const dash = ['', '8 4'];
-	const h = 290;
-	$: w = Math.max(width, 280);
-	$: plotWidth = Math.max(w - 100, 160);
-	$: states = [...new Set(rows.map((r) => r.state))];
-	$: selected = rows.filter(
-		(r): r is NumericPoint =>
-			r.value !== null &&
-			Number.isFinite(r.value) &&
-			(view !== 'year' || String(r.year) === String(year))
-	);
-	$: counts = selected.reduce(
-		(map, r) => map.set(`${r.state}:${r.year}`, (map.get(`${r.state}:${r.year}`) || 0) + 1),
-		new Map<string, number>()
-	);
-	$: duplicates = new Set([...counts].filter(([, count]) => count > 1).map(([key]) => key));
-	$: clean = selected.filter((r) => !duplicates.has(`${r.state}:${r.year}`));
-	$: bounds = extent(clean, (r) => r.year);
+
+	$: groups = buildResearchSeries(rows, states, view === 'year' ? Number(year) : null);
+	$: points = groups.flatMap((group) => group.points);
+	$: multiple = groups.some((group) => group.hasMultiple);
+	$: [start = 0, end = 1] = extent(points, (point) => point.year);
+	$: [low = 0, high = 1] = extent(points, (point) => point.value);
+	$: left = Math.min(88, Math.max(48, width * 0.16));
+	$: right = Math.max(left + 1, width - 24);
 	$: x = scaleLinear()
-		.domain(
-			bounds[0] === undefined || bounds[1] === undefined
-				? [0, 1]
-				: bounds[0] === bounds[1]
-					? [bounds[0] - 1, bounds[1] + 1]
-					: [bounds[0], bounds[1]]
-		)
-		.range([58, plotWidth]);
-	$: low = min(clean, (r) => r.value) ?? 0;
-	$: high = max(clean, (r) => r.value) ?? 1;
+		.domain(start === end ? [start - 1, end + 1] : [start, end])
+		.range([left + 10, right - 10]);
 	$: y = scaleLinear()
-		.domain([
-			Math.min(0, low),
-			Math.max(high, 0) === Math.min(0, low) ? Math.min(0, low) + 1 : Math.max(high, 0)
-		])
-		.nice()
-		.range([h - 46, 20]);
-	$: xTicks = clean.length ? x.ticks(w < 480 ? 3 : 5).filter(Number.isInteger) : [];
-	$: yTicks = clean.length ? y.ticks(4) : [];
-	$: groups = states.map((state, i) => {
-		const points = selected.filter((r) => r.state === state).sort((a, b) => a.year - b.year);
-		const byYear = new Map(points.map((r) => [r.year, r]));
-		const years = points.length
-			? Array.from(
-					{ length: points[points.length - 1].year - points[0].year + 1 },
-					(_, i) => byYear.get(points[0].year + i) || null
-				)
-			: [];
-		const path = line<NumericPoint | null>()
-			.defined((r) => r !== null && !duplicates.has(`${r.state}:${r.year}`))
-			.x((r) => x(r!.year))
-			.y((r) => y(r!.value))(years);
-		return {
-			state,
-			path,
-			points: points.filter((r) => !duplicates.has(`${r.state}:${r.year}`)),
-			color: colors[i % colors.length],
-			pattern: dash[i % dash.length]
-		};
-	});
-	$: barScale = scaleLinear()
-		.domain([Math.min(0, low), Math.max(0, high) || 1])
-		.range([0, Math.max(w - 220, 80)]);
+		.domain(
+			unitInterval && low >= 0 && high <= 1
+				? [0, 1]
+				: [Math.min(0, low), Math.max(0, high) || (low === 0 ? 1 : 0)]
+		)
+		.nice(4)
+		.range([height - 34, 19]);
+	$: yearTicks =
+		start === end ? [start] : ticks(start, end, width < 480 ? 3 : 6).filter(Number.isInteger);
+	$: trend = line<NumericPoint | null>()
+		.defined((point) => point !== null)
+		.x((point) => x(point!.year))
+		.y((point) => y(point!.value));
+	$: barScale = scaleLinear().domain(y.domain()).range([0, 100]);
+
+	function dotOffset(index: number, count: number) {
+		return count === 1 ? 0 : (index / (count - 1) - 0.5) * 16;
+	}
 </script>
 
-<div class="chart" bind:clientWidth={width}>
-	<h3>{title}</h3>
-	{#if duplicates.size}<p class="notice">
-			Some values have multiple estimates. They are listed below, not plotted.
-		</p>{/if}
-	{#if !clean.length}<p>No single numeric values for this selection.</p>
-	{:else if view === 'timeline'}
-		<div class="legend">
-			{#each groups as group}<span
-					><svg width="32" height="12" aria-hidden="true"
-						><line
-							x1="0"
-							x2="30"
-							y1="6"
-							y2="6"
-							stroke={group.color}
-							stroke-width="3"
-							stroke-dasharray={group.pattern}
-						/></svg
+{#if !points.length}
+	<p class="empty">No numeric values for this selection.</p>
+{:else if view === 'timeline'}
+	<div class="timeline" bind:clientWidth={width}>
+		<div class="legend" aria-label="States">
+			{#each groups as group, i (group.state)}
+				{#if group.points.length}
+					<span>
+						<span class="key" class:square={i === 1} style:--series={colors[i]} aria-hidden="true"
+						></span>
+						{stateNames[group.state] || group.state}
+					</span>
+				{/if}
+			{/each}
+		</div>
+		{#if width > 0}
+			<svg
+				{width}
+				{height}
+				role="img"
+				aria-label={title + ' over time'}
+				aria-describedby="source-values-note"
+			>
+				{#each y.ticks(4) as tick}
+					<line x1={left} x2={right} y1={y(tick)} y2={y(tick)} class="gridline" />
+					<text x={left - 7} y={y(tick) + 5} text-anchor="end"
+						>{Math.abs(tick) >= 10000
+							? y.tickFormat(4, '~s')(tick)
+							: Number(tick.toPrecision(4))}</text
 					>
-					{stateNames[group.state] || group.state}</span
-				>{/each}
-		</div>
-		<svg
-			width={w}
-			height={h}
-			role="img"
-			aria-label={`${title}. Exact values are in the table below.`}
-		>
-			{#each yTicks as tick}<line
-					x1="58"
-					x2={plotWidth}
-					y1={y(tick)}
-					y2={y(tick)}
-					stroke="#dce4e7"
-				/><text x="50" y={y(tick) + 5} text-anchor="end">{tick}</text>{/each}
-			{#each xTicks as tick}<text x={x(tick)} y={h - 15} text-anchor="middle">{tick}</text>{/each}
-			{#each groups as group}<path
-					d={group.path || ''}
-					fill="none"
-					stroke={group.color}
-					stroke-width="3"
-					stroke-dasharray={group.pattern}
-				/>{#each group.points as point}<circle
-						cx={x(point.year)}
-						cy={y(point.value)}
-						r="3.5"
-						fill={group.color}
-					/>{/each}{/each}
-		</svg>
-	{:else}
-		<div class="bars">
-			{#each clean as row}<div class="bar-row">
-					<span>{stateNames[row.state] || row.state}</span>
-					<div class="bar-track">
-						<div
-							class="bar"
-							style={`margin-left:${Math.min(barScale(0), barScale(row.value))}px;width:${Math.abs(barScale(row.value) - barScale(0))}px`}
-						></div>
-					</div>
-					<strong>{Number(row.value.toPrecision(5))}</strong>
-				</div>{/each}
-		</div>
-	{/if}
-</div>
+				{/each}
+				{#if Number(year) >= start && Number(year) <= end}
+					<line
+						x1={x(Number(year))}
+						x2={x(Number(year))}
+						y1="19"
+						y2={height - 34}
+						class="selected-year"
+					/>
+				{/if}
+				{#each yearTicks as tick}
+					<text x={x(tick)} y={height - 8} text-anchor="middle">{tick}</text>
+				{/each}
+				{#each groups as group, stateIndex (group.state)}
+					<path
+						d={trend(group.linePoints) || ''}
+						fill="none"
+						stroke={colors[stateIndex]}
+						stroke-width="2.5"
+						stroke-dasharray={patterns[stateIndex]}
+					/>
+					{#each group.years as [pointYear, observations]}
+						{#each observations as point, i}
+							{@const px = x(pointYear) + dotOffset(i, observations.length)}
+							{@const py = y(point.value)}
+							{@const pointLabel = `${stateNames[group.state] || group.state}, ${pointYear}: ${point.raw}`}
+							{#if stateIndex === 1}
+								<rect
+									x={px - 4}
+									y={py - 4}
+									width="8"
+									height="8"
+									fill={colors[stateIndex]}
+									stroke="white"
+									stroke-width="1"
+								>
+									<title>{pointLabel}</title>
+								</rect>
+							{:else}
+								<circle
+									cx={px}
+									cy={py}
+									r="4.5"
+									fill={colors[stateIndex]}
+									stroke="white"
+									stroke-width="1"
+								>
+									<title>{pointLabel}</title>
+								</circle>
+							{/if}
+						{/each}
+					{/each}
+				{/each}
+			</svg>
+		{/if}
+		{#if multiple}
+			<p class="plot-note">
+				Multiple records in a year are shown as separate marks, slightly offset.
+			</p>
+		{/if}
+	</div>
+{:else}
+	<div class="bars" aria-label={title + ' for ' + year}>
+		{#each groups as group, i (group.state)}
+			{#if group.points.length}
+				<div class="bar-group">
+					<strong>{stateNames[group.state] || group.state}</strong>
+					{#each group.points as point}
+						<div class="bar-row">
+							<div class="bar-track" aria-hidden="true">
+								<span class="zero" style:left={barScale(0) + '%'}></span>
+								<div
+									class="bar"
+									style:background={colors[i]}
+									style:left={Math.min(barScale(0), barScale(point.value)) + '%'}
+									style:width={Math.abs(barScale(point.value) - barScale(0)) + '%'}
+								></div>
+							</div>
+							<span class="bar-value" title={point.raw}>{Number(point.value.toPrecision(6))}</span>
+						</div>
+					{/each}
+				</div>
+			{/if}
+		{/each}
+	</div>
+{/if}
 
 <style>
-	.chart {
+	.timeline {
 		width: 100%;
 		min-width: 0;
-		padding: 12px 0;
 	}
-	.chart h3 {
-		font-size: 18px;
-		margin: 0 0 8px;
-	}
-	.chart p {
-		font-size: 16px;
-		line-height: 1.3;
-	}
-	.chart svg {
+	svg {
 		display: block;
 		max-width: 100%;
 	}
-	.chart svg text {
+	text {
 		font-size: 16px;
 		fill: #243e49;
+		font-variant-numeric: tabular-nums;
+	}
+	.gridline {
+		stroke: #d7e2e5;
+	}
+	.selected-year {
+		stroke: #78939d;
+		stroke-dasharray: 3 4;
 	}
 	.legend {
 		display: flex;
-		gap: 24px;
 		flex-wrap: wrap;
-		font-size: 16px;
+		gap: 6px 16px;
+		margin: 4px 0 3px;
 	}
 	.legend span {
 		display: inline-flex;
 		align-items: center;
-		gap: 5px;
+		gap: 6px;
+	}
+	.legend .key {
+		width: 10px;
+		height: 10px;
+		background: var(--series);
+		border-radius: 50%;
+	}
+	.legend .square {
+		border-radius: 0;
+	}
+	.plot-note,
+	.empty {
+		color: #425d68;
+		margin: 4px 0 0;
 	}
 	.bars {
 		display: grid;
 		gap: 12px;
-		margin: 14px 0;
+		padding-top: 5px;
+	}
+	.bar-group {
+		display: grid;
+		gap: 5px;
 	}
 	.bar-row {
 		display: grid;
-		grid-template-columns: minmax(100px, 135px) 1fr 80px;
+		grid-template-columns: minmax(0, 1fr) minmax(65px, auto);
 		gap: 10px;
 		align-items: center;
-		font-size: 16px;
 	}
 	.bar-track {
-		height: 22px;
-		background: #e8eff0;
+		position: relative;
+		height: 16px;
+		background: #edf3f4;
+	}
+	.zero {
+		position: absolute;
+		inset-block: 0;
+		width: 1px;
+		background: #516d75;
 	}
 	.bar {
-		height: 100%;
-		background: #126b78;
+		position: absolute;
+		inset-block: 0;
 	}
-	.bar-row strong {
+	.bar-value {
+		text-align: right;
 		font-variant-numeric: tabular-nums;
-	}
-	.notice {
-		color: #724500;
 	}
 </style>
